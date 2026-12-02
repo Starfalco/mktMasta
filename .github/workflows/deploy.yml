@@ -9,7 +9,6 @@ on:
 env:
   AWS_REGION: us-east-1
   ECR_REPOSITORY: mktmasta-app
-  EC2_HOST: ${{ secrets.EC2_HOST }}
 
 jobs:
   # =============================================================================
@@ -43,6 +42,9 @@ jobs:
   build-angular:
     name: Build Angular Image
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write   # Required for OIDC token generation
+      contents: read    # Required for actions/checkout
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -50,8 +52,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: arn:aws:iam::313092059476:role/github-actions-cicd-role
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
@@ -73,6 +74,9 @@ jobs:
     name: Build FastAPI Image
     runs-on: ubuntu-latest
     needs: lint
+    permissions:
+      id-token: write   # Required for OIDC token generation
+      contents: read    # Required for actions/checkout
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -80,8 +84,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: arn:aws:iam::313092059476:role/github-actions-cicd-role
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
@@ -103,6 +106,9 @@ jobs:
     name: Build Airflow Image
     runs-on: ubuntu-latest
     needs: lint
+    permissions:
+      id-token: write   # Required for OIDC token generation
+      contents: read    # Required for actions/checkout
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -110,8 +116,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: arn:aws:iam::313092059476:role/github-actions-cicd-role
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
@@ -133,7 +138,10 @@ jobs:
     name: Deploy to EC2
     runs-on: ubuntu-latest
     needs: [build-angular, build-fastapi, build-airflow]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    permissions:
+      id-token: write   # Required for OIDC token generation
+      contents: read    # Required for actions/checkout
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -141,9 +149,12 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: arn:aws:iam::313092059476:role/github-actions-cicd-role
           aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Get EC2 public IP
         id: ec2-ip
@@ -162,18 +173,18 @@ jobs:
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
             # Login to ECR
-            aws ecr get-login-password --region ${{ env.AWS_REGION }} | docker login --username AWS --password-stdin ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com
+            docker login --username AWS --password-stdin ${{ steps.login-ecr.outputs.registry }}
 
             # Pull all images
-            docker pull ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular
-            docker pull ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
-            docker pull ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
+            docker pull ${{ steps.login-ecr.outputs.registry }}/mktmasta-angular:${{ github.sha }}-angular
+            docker pull ${{ steps.login-ecr.outputs.registry }}/mktmasta-fastapi:${{ github.sha }}-fastapi
+            docker pull ${{ steps.login-ecr.outputs.registry }}/mktmasta-airflow:${{ github.sha }}-airflow
 
             # Update docker-compose.yml with new image tags
             cd /opt/mktMasta
-            sed -i "s|image:.*mktmasta-angular.*|image: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular|" docker-compose.yml
-            sed -i "s|image:.*mktmasta-fastapi.*|image: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi|" docker-compose.yml
-            sed -i "s|image:.*mktmasta-airflow.*|image: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow|" docker-compose.yml
+            sed -i "s|image:.*mktmasta-angular.*|image: ${{ steps.login-ecr.outputs.registry }}/mktmasta-angular:${{ github.sha }}-angular|" docker-compose.yml
+            sed -i "s|image:.*mktmasta-fastapi.*|image: ${{ steps.login-ecr.outputs.registry }}/mktmasta-fastapi:${{ github.sha }}-fastapi|" docker-compose.yml
+            sed -i "s|image:.*mktmasta-airflow.*|image: ${{ steps.login-ecr.outputs.registry }}/mktmasta-airflow:${{ github.sha }}-airflow|" docker-compose.yml
 
             # Restart services
             docker compose up -d
