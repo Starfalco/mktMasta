@@ -68,7 +68,7 @@ jobs:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           ECR_IMAGE_TAG: ${{ github.sha }}-angular
         run: |
-          docker build -f angular.dockerfile -t $ECR_REGISTRY/mktmasta-angular:$ECR_IMAGE_TAG frontend/
+          docker build -f angular.dockerfile -t $ECR_REGISTRY/mktmasta-angular:$ECR_IMAGE_TAG .
           docker push $ECR_REGISTRY/mktmasta-angular:$ECR_IMAGE_TAG
 
   # =============================================================================
