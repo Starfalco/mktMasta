@@ -142,7 +142,7 @@ jobs:
     name: Deploy to EC2
     runs-on: ubuntu-latest
     needs: [build-angular, build-fastapi, build-airflow]
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
       id-token: write   # Required for OIDC token generation
       contents: read    # Required for actions/checkout
