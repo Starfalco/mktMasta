@@ -144,8 +144,8 @@ jobs:
     needs: [build-angular, build-fastapi, build-airflow]
     if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     permissions:
-      id-token: write   # Required for OIDC token generation
-      contents: read    # Required for actions/checkout
+      id-token: write
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -155,10 +155,6 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::313092059476:role/github-actions-cicd-role
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Get EC2 public IP
         id: ec2-ip
@@ -176,19 +172,19 @@ jobs:
           username: ubuntu
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
-            # Login to ECR
-            docker login --username AWS --password-stdin ${{ steps.login-ecr.outputs.registry }}
+            # Login to ECR using instance profile credentials
+            aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 313092059476.dkr.ecr.us-east-1.amazonaws.com
 
             # Pull all images
-            docker pull ${{ steps.login-ecr.outputs.registry }}/mktmasta-angular:${{ github.sha }}-angular
-            docker pull ${{ steps.login-ecr.outputs.registry }}/mktmasta-fastapi:${{ github.sha }}-fastapi
-            docker pull ${{ steps.login-ecr.outputs.registry }}/mktmasta-airflow:${{ github.sha }}-airflow
+            docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular
+            docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
+            docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
 
             # Update docker-compose.yml with new image tags
             cd /opt/mktMasta
-            sed -i "s|image:.*mktmasta-angular.*|image: ${{ steps.login-ecr.outputs.registry }}/mktmasta-angular:${{ github.sha }}-angular|" docker-compose.yml
-            sed -i "s|image:.*mktmasta-fastapi.*|image: ${{ steps.login-ecr.outputs.registry }}/mktmasta-fastapi:${{ github.sha }}-fastapi|" docker-compose.yml
-            sed -i "s|image:.*mktmasta-airflow.*|image: ${{ steps.login-ecr.outputs.registry }}/mktmasta-airflow:${{ github.sha }}-airflow|" docker-compose.yml
+            sed -i "s|image:.*mktmasta-angular.*|image: 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular|" docker-compose.yml
+            sed -i "s|image:.*mktmasta-fastapi.*|image: 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi|" docker-compose.yml
+            sed -i "s|image:.*mktmasta-airflow.*|image: 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow|" docker-compose.yml
 
             # Restart services
             docker compose up -d
