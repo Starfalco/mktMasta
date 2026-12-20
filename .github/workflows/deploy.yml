@@ -172,6 +172,10 @@ jobs:
           username: ubuntu
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
+            # Stop and remove old containers
+            docker stop api ui airflow 2>/dev/null || true
+            docker rm api ui airflow 2>/dev/null || true
+
             # Login to ECR using instance profile credentials
             aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 313092059476.dkr.ecr.us-east-1.amazonaws.com
 
@@ -180,11 +184,25 @@ jobs:
             docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
             docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
 
-            # Update docker-compose.yml with new image tags
-            cd /opt/mktMasta
-            sed -i "s|image:.*mktmasta-angular.*|image: 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular|" docker-compose.yml
-            sed -i "s|image:.*mktmasta-fastapi.*|image: 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi|" docker-compose.yml
-            sed -i "s|image:.*mktmasta-airflow.*|image: 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow|" docker-compose.yml
+            # Start API (uses .env for DB credentials)
+            docker run -d --name api --restart unless-stopped \
+              -p 8000:8000 -w /code \
+              --env-file /opt/mktMasta/.env \
+              313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
 
-            # Restart services
-            docker compose up -d
+            # Start UI (no secrets needed)
+            docker run -d --name ui --restart unless-stopped \
+              -p 80:80 \
+              313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular
+
+            # Start Airflow (volumes for DAGs/logs/plugins)
+            docker run -d --name airflow --restart unless-stopped \
+              -e AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://${{ secrets.DB_USER }}:${{ secrets.DB_PASSWORD }}@${{ secrets.RDS_ENDPOINT }}:5432/airflow \
+              -e AIRFLOW__CORE__EXECUTOR=LocalExecutor \
+              -e AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL=10 \
+              -e AIRFLOW_UID=50000 \
+              -e AIRFLOW_GID=50000 \
+              -v /opt/mktMasta/airflow/dags:/opt/airflow/dags \
+              -v /opt/mktMasta/airflow/logs:/opt/airflow/logs \
+              -v /opt/mktMasta/airflow/plugins:/opt/airflow/plugins \
+              313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
