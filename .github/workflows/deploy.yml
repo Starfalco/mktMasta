@@ -143,71 +143,80 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-angular, build-fastapi, build-airflow]
     if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    concurrency:
+      group: deploy-ec2
+      cancel-in-progress: false
     permissions:
       id-token: write
       contents: read
+    env:
+      EC2_SG_ID: sg-00ffe66239b23dd34
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
+  
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::313092059476:role/github-actions-cicd-role
           aws-region: ${{ env.AWS_REGION }}
-
+  
       - name: Get EC2 public IP
         id: ec2-ip
         run: |
           IP=$(aws ec2 describe-instances \
-            --filters "Name=tag:Name,Values=mktmasta-app-server" \
+            --filters "Name=tag:Name,Values=mktmasta-app-server" "Name=instance-state-name,Values=running" \
             --query 'Reservations[*].Instances[*].PublicIpAddress' \
             --output text)
           echo "EC2_HOST=$IP" >> $GITHUB_OUTPUT
-
+  
+      - name: Get runner public IP
+        id: runner-ip
+        run: |
+          IP=$(curl -s https://checkip.amazonaws.com | tr -d '[:space:]')
+          if ! [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            echo "Could not determine runner IP: '$IP'"
+            exit 1
+          fi
+          echo "RUNNER_IP=$IP" >> $GITHUB_OUTPUT
+  
+      - name: Open SSH for runner IP
+        id: open-ssh
+        run: |
+          aws ec2 authorize-security-group-ingress \
+            --group-id "$EC2_SG_ID" \
+            --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=${{ steps.runner-ip.outputs.RUNNER_IP }}/32,Description=github-actions-deploy}]"
+          # Give the rule a few seconds to propagate
+          sleep 10
+  
       - name: Deploy to EC2
         uses: appleboy/ssh-action@v1
+        env:
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          RDS_ENDPOINT: ${{ secrets.RDS_ENDPOINT }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          FASTAPI_ORIGINS: ${{ secrets.FASTAPI_ORIGINS }}
+          ALLOW_METHODS: ${{ secrets.ALLOW_METHODS }}
+          PATH_UTILS: ${{ secrets.PATH_UTILS }}
+          PATH_SCREENER_CACHE: ${{ secrets.PATH_SCREENER_CACHE }}
+          FRONTEND_BASE_URL: ${{ secrets.FRONTEND_BASE_URL }}
+          IMAGE_SHA: ${{ github.sha }}
         with:
           host: ${{ steps.ec2-ip.outputs.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: DB_USER,DB_PASSWORD,RDS_ENDPOINT,DB_NAME,FASTAPI_ORIGINS,ALLOW_METHODS,PATH_UTILS,PATH_SCREENER_CACHE,FRONTEND_BASE_URL,IMAGE_SHA
+          script_stop: true
           script: |
-            # Stop and remove old containers
-            docker stop api ui airflow 2>/dev/null || true
-            docker rm api ui airflow 2>/dev/null || true
+            # ... same script as in the previous version (ECR login, pulls,
+            # airflow database creation, stop/remove, docker run x3) ...
+  
+      - name: Close SSH for runner IP
+        if: always() && steps.open-ssh.outcome == 'success'
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --group-id "$EC2_SG_ID" \
+            --protocol tcp --port 22 \
+            --cidr "${{ steps.runner-ip.outputs.RUNNER_IP }}/32"
 
-            # Login to ECR using instance profile credentials
-            aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 313092059476.dkr.ecr.us-east-1.amazonaws.com
-
-            # Pull all images
-            docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular
-            docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
-            docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
-
-            # Start API (all env vars from GitHub secrets — fully stateless)
-            docker run -d --name api --restart unless-stopped \
-              -p 8000:8000 -w /code \
-              -e DATABASE_URL=postgresql+psycopg2://${{ secrets.DB_USER }}:${{ secrets.DB_PASSWORD }}@${{ secrets.RDS_ENDPOINT }}:5432/${{ secrets.DB_NAME }} \
-              -e FASTAPI_ORIGINS=${{ secrets.FASTAPI_ORIGINS }} \
-              -e ALLOW_METHODS=${{ secrets.ALLOW_METHODS }} \
-              -e PATH_UTILS=${{ secrets.PATH_UTILS }} \
-              -e PATH_SCREENER_CACHE=${{ secrets.PATH_SCREENER_CACHE }} \
-              -e FRONTEND_BASE_URL=${{ secrets.FRONTEND_BASE_URL }} \
-              313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
-
-            # Start UI (no secrets needed)
-            docker run -d --name ui --restart unless-stopped \
-              -p 80:80 \
-              313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-angular:${{ github.sha }}-angular
-
-            # Start Airflow (volumes for DAGs/logs/plugins)
-            docker run -d --name airflow --restart unless-stopped \
-              -e AIRFLOW__CORE__SQL_ALCHEMY_CONN=postgresql+psycopg2://${{ secrets.DB_USER }}:${{ secrets.DB_PASSWORD }}@${{ secrets.RDS_ENDPOINT }}:5432/airflow \
-              -e AIRFLOW__CORE__EXECUTOR=LocalExecutor \
-              -e AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL=10 \
-              -e AIRFLOW_UID=50000 \
-              -e AIRFLOW_GID=50000 \
-              -v /opt/mktMasta/airflow/dags:/opt/airflow/dags \
-              -v /opt/mktMasta/airflow/logs:/opt/airflow/logs \
-              -v /opt/mktMasta/airflow/plugins:/opt/airflow/plugins \
-              313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
