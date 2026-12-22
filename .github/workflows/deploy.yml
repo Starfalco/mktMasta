@@ -184,10 +184,15 @@ jobs:
             docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
             docker pull 313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-airflow:${{ github.sha }}-airflow
 
-            # Start API (uses .env for DB credentials)
+            # Start API (all env vars from GitHub secrets — fully stateless)
             docker run -d --name api --restart unless-stopped \
               -p 8000:8000 -w /code \
-              --env-file /opt/mktMasta/.env \
+              -e DATABASE_URL=postgresql+psycopg2://${{ secrets.DB_USER }}:${{ secrets.DB_PASSWORD }}@${{ secrets.RDS_ENDPOINT }}:5432/${{ secrets.DB_NAME }} \
+              -e FASTAPI_ORIGINS=${{ secrets.FASTAPI_ORIGINS }} \
+              -e ALLOW_METHODS=${{ secrets.ALLOW_METHODS }} \
+              -e PATH_UTILS=${{ secrets.PATH_UTILS }} \
+              -e PATH_SCREENER_CACHE=${{ secrets.PATH_SCREENER_CACHE }} \
+              -e FRONTEND_BASE_URL=${{ secrets.FRONTEND_BASE_URL }} \
               313092059476.dkr.ecr.us-east-1.amazonaws.com/mktmasta-fastapi:${{ github.sha }}-fastapi
 
             # Start UI (no secrets needed)
