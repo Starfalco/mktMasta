@@ -209,14 +209,57 @@ jobs:
           envs: DB_USER,DB_PASSWORD,RDS_ENDPOINT,DB_NAME,FASTAPI_ORIGINS,ALLOW_METHODS,PATH_UTILS,PATH_SCREENER_CACHE,FRONTEND_BASE_URL,IMAGE_SHA
           script_stop: true
           script: |
-            # ... same script as in the previous version (ECR login, pulls,
-            # airflow database creation, stop/remove, docker run x3) ...
+            REGISTRY=313092059476.dkr.ecr.us-east-1.amazonaws.com
   
-      - name: Close SSH for runner IP
-        if: always() && steps.open-ssh.outcome == 'success'
-        run: |
-          aws ec2 revoke-security-group-ingress \
-            --group-id "$EC2_SG_ID" \
-            --protocol tcp --port 22 \
-            --cidr "${{ steps.runner-ip.outputs.RUNNER_IP }}/32"
-
+            # Login to ECR using instance profile credentials
+            aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $REGISTRY
+  
+            # Pull all images first, so a failed pull leaves old containers running
+            docker pull $REGISTRY/mktmasta-angular:${IMAGE_SHA}-angular
+            docker pull $REGISTRY/mktmasta-fastapi:${IMAGE_SHA}-fastapi
+            docker pull $REGISTRY/mktmasta-airflow:${IMAGE_SHA}-airflow
+  
+            # Create the airflow database if it does not exist (idempotent)
+            export PGPASSWORD="$DB_PASSWORD"
+            PSQL="docker run --rm -e PGPASSWORD postgres:15-alpine psql -h $RDS_ENDPOINT -U $DB_USER -d $DB_NAME -tA"
+            if ! $PSQL -c "SELECT 1 FROM pg_database WHERE datname='airflow'" | grep -q 1; then
+              $PSQL -c "CREATE DATABASE airflow"
+            fi
+            unset PGPASSWORD
+  
+            # Stop and remove old containers
+            docker stop api ui airflow 2>/dev/null || true
+            docker rm api ui airflow 2>/dev/null || true
+  
+            # Start API
+            docker run -d --name api --restart unless-stopped \
+              -p 8000:8000 -w /code \
+              -e DATABASE_URL="postgresql+psycopg2://${DB_USER}:${DB_PASSWORD}@${RDS_ENDPOINT}:5432/${DB_NAME}" \
+              -e FASTAPI_ORIGINS="$FASTAPI_ORIGINS" \
+              -e ALLOW_METHODS="$ALLOW_METHODS" \
+              -e PATH_UTILS="$PATH_UTILS" \
+              -e PATH_SCREENER_CACHE="$PATH_SCREENER_CACHE" \
+              -e FRONTEND_BASE_URL="$FRONTEND_BASE_URL" \
+              $REGISTRY/mktmasta-fastapi:${IMAGE_SHA}-fastapi
+  
+            # Start UI
+            docker run -d --name ui --restart unless-stopped \
+              -p 80:80 \
+              $REGISTRY/mktmasta-angular:${IMAGE_SHA}-angular
+  
+            # Start Airflow
+            docker run -d --name airflow --restart unless-stopped \
+              -e AIRFLOW__CORE__SQL_ALCHEMY_CONN="postgresql+psycopg2://${DB_USER}:${DB_PASSWORD}@${RDS_ENDPOINT}:5432/airflow" \
+              -e AIRFLOW__CORE__EXECUTOR=LocalExecutor \
+              -e AIRFLOW__SCHEDULER__MIN_FILE_PROCESS_INTERVAL=10 \
+              -e AIRFLOW_UID=50000 \
+              -e AIRFLOW_GID=50000 \
+              -v /opt/mktMasta/airflow/dags:/opt/airflow/dags \
+              -v /opt/mktMasta/airflow/logs:/opt/airflow/logs \
+              -v /opt/mktMasta/airflow/plugins:/opt/airflow/plugins \
+              $REGISTRY/mktmasta-airflow:${IMAGE_SHA}-airflow
+  
+            # Show what is running (appears in the Actions log)
+            docker ps
+  
+  
