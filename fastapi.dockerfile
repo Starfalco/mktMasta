@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir --upgrade -r /code/requirements/base.txt
 
 COPY __init__.py /code/__init__.py
 COPY ./backend /code/backend
+COPY ./utils /code/utils
 COPY ./__init__.py /code/backend/__init__.py
 
 EXPOSE 8000
