@@ -234,6 +234,7 @@ jobs:
             # Start API
             docker run -d --name api --restart unless-stopped \
               -p 8000:8000 -w /code \
+              -e PYTHONPATH=/code \
               -e DATABASE_URL="postgresql+psycopg2://${DB_USER}:${DB_PASSWORD}@${RDS_ENDPOINT}:5432/${DB_NAME}" \
               -e FASTAPI_ORIGINS="$FASTAPI_ORIGINS" \
               -e ALLOW_METHODS="$ALLOW_METHODS" \
