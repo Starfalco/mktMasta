@@ -213,7 +213,10 @@ jobs:
   
             # Login to ECR using instance profile credentials
             aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $REGISTRY
-  
+
+            # Erasing older docker images
+            docker system prune -f
+            
             # Pull all images first, so a failed pull leaves old containers running
             docker pull $REGISTRY/mktmasta-angular:${IMAGE_SHA}-angular
             docker pull $REGISTRY/mktmasta-fastapi:${IMAGE_SHA}-fastapi
